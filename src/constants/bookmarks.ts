@@ -66,7 +66,19 @@ export interface ReaderSettings {
   showShortcuts: boolean;
   whitelist: WhitelistRule[];
 }
-
+const ADULT_WHITELIST: WhitelistRule[] = [
+  'pornhub.com', 'pornhub.org',
+  'xvideos.com', 'xvideos.es', 'xvideos2.com',
+  'xhamster.com', 'xhamster.desi', 'xhamster.xxx',
+  'redtube.com', 'youporn.com', 'xnxx.com',
+  'spankbang.com', 'eporner.com', 'txxx.com',
+  'hclips.com', 'tnaflix.com', 'drtuber.com', 'tube8.com',
+].map((domain) => ({
+  domain,
+  disableScriptBlocking: false,
+  disableTranslation: true,
+  addedAt: 0,
+}));
 export const DEFAULT_READER_SETTINGS: ReaderSettings = {
   fontSize: 'grande',
   fontFamily: 'sans',
