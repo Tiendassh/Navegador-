@@ -1,8 +1,10 @@
 import { useState } from 'react';
 import {
   Check,
+  Globe,
   Languages,
   Palette,
+  Plus,
   RotateCcw,
   ShieldCheck,
   Trash2,
@@ -11,6 +13,7 @@ import {
 import {
   FONT_SIZE_CONFIG,
   FONT_SIZE_ORDER,
+  normalizeWhitelistDomain,
   type FontFamilyPreset,
   type LineSpacingPreset,
   type ReaderSettings,
@@ -22,6 +25,7 @@ interface BrowserSettingsViewProps {
   settings: ReaderSettings;
   totalAdsBlocked: number;
   historyCount: number;
+  activePageDomain?: string;
   onUpdateSettings: (updater: (prev: ReaderSettings) => ReaderSettings) => void;
   onClearHistory: () => void;
   onClearCache: () => void;
@@ -32,6 +36,7 @@ export function BrowserSettingsView({
   settings,
   totalAdsBlocked,
   historyCount,
+  activePageDomain,
   onUpdateSettings,
   onClearHistory,
   onClearCache,
@@ -39,6 +44,11 @@ export function BrowserSettingsView({
 }: BrowserSettingsViewProps) {
   const [confirmClear, setConfirmClear] = useState(false);
   const [clearedFeedback, setClearedFeedback] = useState<string | null>(null);
+  const [whitelistInput, setWhitelistInput] = useState('');
+  const [newDisableScripts, setNewDisableScripts] = useState(true);
+  const [newDisableTranslation, setNewDisableTranslation] = useState(true);
+  const [whitelistError, setWhitelistError] = useState<string | null>(null);
+  const [whitelistFeedback, setWhitelistFeedback] = useState<string | null>(null);
 
   const isDarkLike = settings.theme === 'dark' || settings.theme === 'high-contrast';
   const isHighContrast = settings.theme === 'high-contrast';
@@ -88,6 +98,73 @@ export function BrowserSettingsView({
     setConfirmClear(false);
     setClearedFeedback('Se borraron el historial y las páginas en caché.');
     setTimeout(() => setClearedFeedback(null), 4000);
+  };
+
+  const normalizedActiveDomain = activePageDomain
+    ? normalizeWhitelistDomain(activePageDomain)
+    : null;
+  const activeDomainAlreadyListed = Boolean(
+    normalizedActiveDomain &&
+      settings.whitelist.some((w) => w.domain === normalizedActiveDomain),
+  );
+
+  const addDomainToWhitelist = (rawDomain: string) => {
+    const normalized = normalizeWhitelistDomain(rawDomain);
+    if (!normalized) {
+      setWhitelistError('Escribe un dominio válido (por ejemplo: bbva.es o app.notion.so).');
+      return;
+    }
+    if (!newDisableScripts && !newDisableTranslation) {
+      setWhitelistError('Activa al menos una excepción: scripts o traducción.');
+      return;
+    }
+
+    setWhitelistError(null);
+    const exists = settings.whitelist.some((item) => item.domain === normalized);
+    onUpdateSettings((prev) => {
+      const filtered = prev.whitelist.filter((item) => item.domain !== normalized);
+      return {
+        ...prev,
+        whitelist: [
+          {
+            domain: normalized,
+            disableScriptBlocking: newDisableScripts,
+            disableTranslation: newDisableTranslation,
+            addedAt: Date.now(),
+          },
+          ...filtered,
+        ],
+      };
+    });
+    onClearCache();
+    setWhitelistInput('');
+    setWhitelistFeedback(
+      exists
+        ? `Se actualizaron las excepciones para ${normalized}.`
+        : `${normalized} agregado a la lista blanca.`,
+    );
+    setTimeout(() => setWhitelistFeedback(null), 4000);
+  };
+
+  const toggleWhitelistField = (
+    domain: string,
+    field: 'disableScriptBlocking' | 'disableTranslation',
+  ) => {
+    onUpdateSettings((prev) => ({
+      ...prev,
+      whitelist: prev.whitelist.map((item) =>
+        item.domain === domain ? { ...item, [field]: !item[field] } : item,
+      ),
+    }));
+    onClearCache();
+  };
+
+  const removeWhitelistDomain = (domain: string) => {
+    onUpdateSettings((prev) => ({
+      ...prev,
+      whitelist: prev.whitelist.filter((item) => item.domain !== domain),
+    }));
+    onClearCache();
   };
 
   return (
@@ -401,6 +478,181 @@ export function BrowserSettingsView({
             </button>
           </div>
         </div>
+      </section>
+      {/* 4. Lista blanca de sitios confiables */}
+      <section className={`rounded-2xl p-5 sm:p-6 space-y-5 ${cardClass}`}>
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <Globe className="w-5 h-5 text-blue-600 dark:text-sky-400" aria-hidden="true" />
+            <h2 className="text-[19px] font-bold">Lista blanca de sitios</h2>
+          </div>
+          <span className={`text-sm font-bold tabular-nums ${mutedClass}`}>
+            {settings.whitelist.length} {settings.whitelist.length === 1 ? 'sitio' : 'sitios'}
+          </span>
+        </div>
+
+        <p className={`text-[15px] leading-relaxed ${mutedClass}`}>
+          Permite que bancos, portales o herramientas de trabajo desactiven automáticamente el bloqueo de scripts o la traducción si causan errores de visualización.
+        </p>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            addDomainToWhitelist(whitelistInput);
+          }}
+          className="space-y-3"
+        >
+          <div className="flex flex-col sm:flex-row gap-2.5">
+            <input
+              type="text"
+              value={whitelistInput}
+              onChange={(e) => {
+                setWhitelistInput(e.target.value);
+                if (whitelistError) setWhitelistError(null);
+              }}
+              placeholder="Ej. bbva.es, notion.so, empresa.com"
+              aria-label="Dominio para lista blanca"
+              className={`flex-1 min-h-[46px] px-4 py-2 rounded-xl border text-[15px] focus:outline-none focus:ring-2 focus:ring-blue-500 ${
+                isHighContrast
+                  ? 'bg-black border-neutral-600 text-white placeholder:text-neutral-400'
+                  : isDarkLike
+                  ? 'bg-slate-800 border-slate-700 text-white placeholder:text-slate-400'
+                  : 'bg-white border-slate-300 text-slate-900 placeholder:text-slate-400'
+              }`}
+            />
+            <button
+              type="submit"
+              className="min-h-[46px] px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Agregar sitio</span>
+            </button>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => setNewDisableScripts((prev) => !prev)}
+              className={`min-h-[44px] px-3.5 py-2 rounded-xl border text-sm font-semibold transition-colors cursor-pointer ${
+                newDisableScripts
+                  ? 'bg-blue-600 border-blue-600 text-white'
+                  : isDarkLike
+                  ? 'border-slate-700 bg-slate-800/70 text-slate-300'
+                  : 'border-slate-300 bg-slate-50 text-slate-700'
+              }`}
+            >
+              {newDisableScripts ? '✓ ' : ''}Desactivar bloqueo de scripts
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setNewDisableTranslation((prev) => !prev)}
+              className={`min-h-[44px] px-3.5 py-2 rounded-xl border text-sm font-semibold transition-colors cursor-pointer ${
+                newDisableTranslation
+                  ? 'bg-blue-600 border-blue-600 text-white'
+                  : isDarkLike
+                  ? 'border-slate-700 bg-slate-800/70 text-slate-300'
+                  : 'border-slate-300 bg-slate-50 text-slate-700'
+              }`}
+            >
+              {newDisableTranslation ? '✓ ' : ''}Desactivar traducción
+            </button>
+
+            {normalizedActiveDomain && !activeDomainAlreadyListed && (
+              <button
+                type="button"
+                onClick={() => addDomainToWhitelist(normalizedActiveDomain)}
+                className={`min-h-[44px] px-3.5 py-2 rounded-xl border text-sm font-semibold transition-colors cursor-pointer ${
+                  isDarkLike
+                    ? 'border-sky-500/50 bg-sky-950/50 text-sky-300 hover:bg-sky-900/50'
+                    : 'border-blue-300 bg-blue-50 text-blue-800 hover:bg-blue-100'
+                }`}
+              >
+                + Agregar sitio actual ({normalizedActiveDomain})
+              </button>
+            )}
+          </div>
+
+          {whitelistError && (
+            <p className="text-sm font-medium text-red-600 dark:text-red-400">
+              {whitelistError}
+            </p>
+          )}
+          {whitelistFeedback && (
+            <div className="flex items-center gap-2 text-sm font-semibold text-emerald-600 dark:text-emerald-400">
+              <Check className="w-4 h-4" />
+              <span>{whitelistFeedback}</span>
+            </div>
+          )}
+        </form>
+
+        {settings.whitelist.length === 0 ? (
+          <p className={`text-sm pt-2 border-t border-black/10 dark:border-white/10 ${mutedClass}`}>
+            No tienes sitios en lista blanca todavía. Agrega un dominio arriba cuando un banco o herramienta web no se visualice correctamente.
+          </p>
+        ) : (
+          <div className="divide-y divide-black/10 dark:divide-white/10 border-t border-black/10 dark:border-white/10">
+            {settings.whitelist.map((rule) => (
+              <div
+                key={rule.domain}
+                className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="min-w-0">
+                  <p className="text-[16px] font-bold truncate">{rule.domain}</p>
+                  <p className={`text-xs mt-0.5 ${mutedClass}`}>
+                    {[
+                      rule.disableScriptBlocking ? 'Scripts permitidos' : 'Scripts bloqueados',
+                      rule.disableTranslation ? 'Sin traducción auto' : 'Traducción normal',
+                    ].join(' · ')}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => toggleWhitelistField(rule.domain, 'disableScriptBlocking')}
+                    className={`min-h-[44px] px-3 py-1.5 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                      rule.disableScriptBlocking
+                        ? 'bg-blue-600 border-blue-600 text-white'
+                        : isDarkLike
+                        ? 'border-slate-700 bg-slate-800 text-slate-300'
+                        : 'border-slate-300 bg-slate-100 text-slate-700'
+                    }`}
+                  >
+                    Sin bloqueo scripts
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => toggleWhitelistField(rule.domain, 'disableTranslation')}
+                    className={`min-h-[44px] px-3 py-1.5 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                      rule.disableTranslation
+                        ? 'bg-blue-600 border-blue-600 text-white'
+                        : isDarkLike
+                        ? 'border-slate-700 bg-slate-800 text-slate-300'
+                        : 'border-slate-300 bg-slate-100 text-slate-700'
+                    }`}
+                  >
+                    Sin traducción
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => removeWhitelistDomain(rule.domain)}
+                    aria-label={`Quitar ${rule.domain} de la lista blanca`}
+                    className={`min-w-[44px] min-h-[44px] rounded-xl border flex items-center justify-center cursor-pointer ${
+                      isDarkLike
+                        ? 'border-slate-700 bg-slate-800 text-red-300 hover:bg-slate-700'
+                        : 'border-slate-300 bg-white text-red-700 hover:bg-red-50'
+                    }`}
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </section>
     </div>
   );

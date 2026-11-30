@@ -11,6 +11,16 @@ import {
   translatePageToSpanish,
 } from './server/gemini.ts';
 import { loadAndTranslateSubtitles } from './server/subtitles.ts';
+import {
+  apiErrorMiddleware,
+  apiJsonEnvelopeMiddleware,
+  apiNotFoundMiddleware,
+  validateBrowseRequest,
+  validateSearchRequest,
+  validateSubtitlesRequest,
+  validateSummarizeRequest,
+  validateTranslateRequest,
+} from './server/apiMiddleware.ts';
 import type { BrowseResponse, ReaderBlock, SubtitleTrackInfo } from './shared/types.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -32,9 +42,11 @@ async function buildVideoHubFallback(rawUrl: string): Promise<BrowseResponse | n
         : null;
     if (oembedUrl) {
       const jsonText = await safeFetchText(oembedUrl, 256 * 1024);
-      const data = JSON.parse(jsonText) as { title?: string; author_name?: string };
-      if (data.title) title = data.title;
-      if (data.author_name) author = data.author_name;
+      if (jsonText.trimStart().startsWith('{')) {
+        const data = JSON.parse(jsonText) as { title?: string; author_name?: string };
+        if (data.title) title = data.title;
+        if (data.author_name) author = data.author_name;
+      }
     }
   } catch {
     // Proceed with direct privacy-enhanced embed
@@ -77,19 +89,19 @@ async function startServer() {
   const port = Number(process.env.PORT) || 3000;
   const isProd = process.env.NODE_ENV === 'production';
 
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '5mb' }));
+  app.use('/api', apiJsonEnvelopeMiddleware);
 
-  app.post('/api/browse', async (req, res) => {
-    const rawUrl = req.body?.url;
-    if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
-      res.status(400).json({ error: 'Ingresa una dirección web válida.' });
-      return;
-    }
-
-    const trimmedUrl = rawUrl.trim();
+  app.post('/api/browse', validateBrowseRequest, async (req, res) => {
+    const trimmedUrl = req.body.url as string;
+    const disableScriptBlocking = Boolean(req.body.disableScriptBlocking);
+    const disablePopupBlocking = Boolean(req.body.disablePopupBlocking);
     try {
       const { finalUrl, html } = await safeFetchPage(trimmedUrl);
-      const extracted = extractAdFreePage(html, trimmedUrl, finalUrl);
+      const extracted = extractAdFreePage(html, trimmedUrl, finalUrl, {
+        disableScriptBlocking,
+        disablePopupBlocking,
+      });
       const hub = detectDirectVideoHub(finalUrl) || detectDirectVideoHub(trimmedUrl);
       if (
         hub &&
@@ -119,15 +131,10 @@ async function startServer() {
     }
   });
 
-  app.post('/api/subtitles', async (req, res) => {
+  app.post('/api/subtitles', validateSubtitlesRequest, async (req, res) => {
     try {
-      const tracks = req.body?.tracks as SubtitleTrackInfo[] | undefined;
-      if (!Array.isArray(tracks) || tracks.length === 0) {
-        res.status(400).json({ error: 'Este video no tiene pistas de subtítulos descargables.' });
-        return;
-      }
-
-      const result = await loadAndTranslateSubtitles(tracks.slice(0, 10));
+      const tracks = req.body.tracks as SubtitleTrackInfo[];
+      const result = await loadAndTranslateSubtitles(tracks);
       res.json(result);
     } catch (err) {
       const message =
@@ -136,19 +143,13 @@ async function startServer() {
     }
   });
 
-  app.post('/api/translate', async (req, res) => {
+  app.post('/api/translate', validateTranslateRequest, async (req, res) => {
     try {
-      const title = req.body?.title;
-      const blocks = req.body?.blocks as ReaderBlock[] | undefined;
-      const sourceLanguage = typeof req.body?.sourceLanguage === 'string' ? req.body.sourceLanguage : 'en';
+      const title = req.body.title as string;
+      const blocks = req.body.blocks as ReaderBlock[];
+      const sourceLanguage = req.body.sourceLanguage as string;
 
-      if (typeof title !== 'string' || !Array.isArray(blocks) || blocks.length === 0) {
-        res.status(400).json({ error: 'No hay contenido válido para traducir.' });
-        return;
-      }
-
-      const boundedBlocks = blocks.slice(0, 95);
-      const result = await translatePageToSpanish(title, boundedBlocks, sourceLanguage);
+      const result = await translatePageToSpanish(title, blocks, sourceLanguage);
       res.json(result);
     } catch (err) {
       const message =
@@ -159,17 +160,12 @@ async function startServer() {
     }
   });
 
-  app.post('/api/summarize', async (req, res) => {
+  app.post('/api/summarize', validateSummarizeRequest, async (req, res) => {
     try {
-      const title = req.body?.title;
-      const blocks = req.body?.blocks as ReaderBlock[] | undefined;
+      const title = req.body.title as string;
+      const blocks = req.body.blocks as ReaderBlock[];
 
-      if (typeof title !== 'string' || !Array.isArray(blocks) || blocks.length === 0) {
-        res.status(400).json({ error: 'No hay contenido válido para resumir.' });
-        return;
-      }
-
-      const result = await summarizeArticleInSpanish(title, blocks.slice(0, 95));
+      const result = await summarizeArticleInSpanish(title, blocks);
       res.json(result);
     } catch (err) {
       const message =
@@ -180,15 +176,10 @@ async function startServer() {
     }
   });
 
-  app.post('/api/search', async (req, res) => {
+  app.post('/api/search', validateSearchRequest, async (req, res) => {
     try {
-      const query = req.body?.query;
-      if (typeof query !== 'string' || !query.trim() || query.trim().length > 300) {
-        res.status(400).json({ error: 'Escribe una búsqueda corta y clara.' });
-        return;
-      }
-
-      const result = await searchWebInSpanish(query.trim());
+      const query = req.body.query as string;
+      const result = await searchWebInSpanish(query);
       res.json(result);
     } catch (err) {
       const message =
@@ -196,6 +187,12 @@ async function startServer() {
       res.status(502).json({ error: message });
     }
   });
+
+  // Never let unmatched /api/* routes fall through to SPA HTML
+  app.use('/api', apiNotFoundMiddleware);
+
+  // Guarantee JSON errors instead of Express default HTML error pages
+  app.use(apiErrorMiddleware);
 
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');

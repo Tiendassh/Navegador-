@@ -3,6 +3,7 @@ import {
   Bookmark,
   ChevronLeft,
   ChevronRight,
+  ExternalLink,
   FileText,
   Globe,
   Home,
@@ -29,11 +30,14 @@ import type {
   SearchResponse,
   SummarizeResponse,
   TranslateResponse,
+  WhitelistRule,
 } from '../shared/types.ts';
 import {
   DEFAULT_BOOKMARKS,
   DEFAULT_READER_SETTINGS,
   FONT_SIZE_CONFIG,
+  findMatchingWhitelistRule,
+  normalizeWhitelistDomain,
   resolveEffectiveTheme,
   type ReaderSettings,
 } from './constants/bookmarks.ts';
@@ -46,6 +50,7 @@ import { ReaderContent } from './components/ReaderContent.tsx';
 import { SearchResultsView } from './components/SearchResultsView.tsx';
 import { TabSwitcherModal, type TabSummary } from './components/TabSwitcherModal.tsx';
 import { TypographyControls, TypographySheet } from './components/TypographySheet.tsx';
+import { fetchApiJson } from './utils/api.ts';
 
 type NavEntry =
   | { kind: 'home' }
@@ -88,7 +93,12 @@ function getInitialSettings(): ReaderSettings {
   try {
     const raw = localStorage.getItem(STORAGE_SETTINGS_KEY) || localStorage.getItem('claroweb_settings_v1');
     if (raw) {
-      const merged = { ...DEFAULT_READER_SETTINGS, ...(JSON.parse(raw) as Partial<ReaderSettings>) };
+      const parsed = JSON.parse(raw) as Partial<ReaderSettings>;
+      const merged = {
+        ...DEFAULT_READER_SETTINGS,
+        ...parsed,
+        whitelist: Array.isArray(parsed.whitelist) ? parsed.whitelist : [],
+      };
       return {
         ...merged,
         theme: resolveEffectiveTheme(merged.themePreference, sysDark),
@@ -164,6 +174,7 @@ export default function App() {
   const [summarizing, setSummarizing] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [translationError, setTranslationError] = useState<string | null>(null);
+  const [inlineErrorKind, setInlineErrorKind] = useState<'translate' | 'summarize' | null>(null);
 
   const [addressOverlayOpen, setAddressOverlayOpen] = useState<boolean>(false);
   const [typographySheetOpen, setTypographySheetOpen] = useState<boolean>(false);
@@ -180,6 +191,10 @@ export default function App() {
   const currentSummary =
     currentPage ? summaryCache[currentPage.finalUrl] || summaryCache[currentPage.url] : undefined;
   const currentSearch = currentNav.kind === 'search' ? searchCache[currentNav.query] : undefined;
+  const activeWhitelistRule = useMemo(() => {
+    if (currentNav.kind !== 'page') return undefined;
+    return findMatchingWhitelistRule(currentPage?.finalUrl || currentNav.url, settings.whitelist);
+  }, [currentNav, currentPage?.finalUrl, settings.whitelist]);
 
   const isDarkLike = settings.theme === 'dark' || settings.theme === 'high-contrast';
   const isHighContrast = settings.theme === 'high-contrast';
@@ -369,25 +384,19 @@ export default function App() {
 
       setTranslating(true);
       setTranslationError(null);
+      setInlineErrorKind(null);
       try {
-        const res = await fetch('/api/translate', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            title: page.title,
-            blocks: page.blocks,
-            sourceLanguage: page.language,
-          }),
+        const data = await fetchApiJson<TranslateResponse>('/api/translate', {
+          title: page.title,
+          blocks: page.blocks,
+          sourceLanguage: page.language,
         });
-        const data = await res.json();
         if (requestId !== activeRequestId.current) return;
-        if (!res.ok) {
-          throw new Error(data.error || 'No se pudo traducir la página.');
-        }
-        setTranslationCache((prev) => ({ ...prev, [cacheKey]: data as TranslateResponse }));
+        setTranslationCache((prev) => ({ ...prev, [cacheKey]: data }));
         setShowSpanish(true);
       } catch (err) {
         if (requestId !== activeRequestId.current) return;
+        setInlineErrorKind('translate');
         setTranslationError(
           err instanceof Error ? err.message : 'Error al traducir al español.',
         );
@@ -415,24 +424,18 @@ export default function App() {
     const reqId = activeRequestId.current;
     setSummarizing(true);
     setTranslationError(null);
+    setInlineErrorKind(null);
     try {
-      const res = await fetch('/api/summarize', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          title: currentTranslation?.title || currentPage.title,
-          blocks: currentTranslation?.blocks || currentPage.blocks,
-        }),
+      const data = await fetchApiJson<SummarizeResponse>('/api/summarize', {
+        title: currentTranslation?.title || currentPage.title,
+        blocks: currentTranslation?.blocks || currentPage.blocks,
       });
-      const data = await res.json();
       if (reqId !== activeRequestId.current) return;
-      if (!res.ok) {
-        throw new Error(data.error || 'No se pudo resumir el contenido.');
-      }
-      setSummaryCache((prev) => ({ ...prev, [cacheKey]: data as SummarizeResponse }));
+      setSummaryCache((prev) => ({ ...prev, [cacheKey]: data }));
       setShowSummary(true);
     } catch (err) {
       if (reqId !== activeRequestId.current) return;
+      setInlineErrorKind('summarize');
       setTranslationError(
         err instanceof Error ? err.message : 'Error al generar el resumen en lectura fácil.',
       );
@@ -444,13 +447,20 @@ export default function App() {
   }, [currentPage, currentTranslation, showSummary, summaryCache]);
 
   const loadUrl = useCallback(
-    async (rawUrl: string, pushHistory = true, forceReload = false) => {
+    async (
+      rawUrl: string,
+      pushHistory = true,
+      forceReload = false,
+      whitelistOverride?: WhitelistRule[],
+    ) => {
       stopSpeaking();
       const trimmed = rawUrl.trim();
       if (!trimmed) return;
 
       const normalizedUrl = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
       const reqId = ++activeRequestId.current;
+      const effectiveWhitelist = whitelistOverride ?? settings.whitelist;
+      const matchedRule = findMatchingWhitelistRule(normalizedUrl, effectiveWhitelist);
 
       setErrorMsg(null);
       setTranslationError(null);
@@ -463,8 +473,14 @@ export default function App() {
 
       if (!forceReload && pageCache[normalizedUrl]) {
         const cached = pageCache[normalizedUrl];
+        const cachedRule = findMatchingWhitelistRule(
+          cached.finalUrl || normalizedUrl,
+          effectiveWhitelist,
+        );
         setLoadingPage(false);
-        if (settings.autoTranslate && !cached.isSpanish && !translationCache[cached.finalUrl]) {
+        if (cachedRule?.disableTranslation) {
+          setShowSpanish(false);
+        } else if (settings.autoTranslate && !cached.isSpanish && !translationCache[cached.finalUrl]) {
           void translatePage(cached, reqId);
         } else {
           setShowSpanish(true);
@@ -477,19 +493,20 @@ export default function App() {
       window.scrollTo({ top: 0, behavior: 'auto' });
 
       try {
-        const res = await fetch('/api/browse', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ url: normalizedUrl }),
+        const disableScriptBlocking = matchedRule
+          ? matchedRule.disableScriptBlocking
+          : !settings.blockScripts;
+        const disablePopupBlocking = matchedRule
+          ? matchedRule.disableScriptBlocking
+          : !settings.blockPopups;
+
+        const page = await fetchApiJson<BrowseResponse>('/api/browse', {
+          url: normalizedUrl,
+          disableScriptBlocking,
+          disablePopupBlocking,
         });
-        const data = await res.json();
         if (reqId !== activeRequestId.current) return;
 
-        if (!res.ok) {
-          throw new Error(data.error || 'No se pudo abrir esta página.');
-        }
-
-        const page = data as BrowseResponse;
         setPageCache((prev) => ({
           ...prev,
           [normalizedUrl]: page,
@@ -513,7 +530,13 @@ export default function App() {
 
         setLoadingPage(false);
 
-        if (settings.autoTranslate && !page.isSpanish) {
+        const finalRule = findMatchingWhitelistRule(
+          page.finalUrl || normalizedUrl,
+          effectiveWhitelist,
+        );
+        if (finalRule?.disableTranslation) {
+          setShowSpanish(false);
+        } else if (settings.autoTranslate && !page.isSpanish) {
           void translatePage(page, reqId);
         } else {
           setShowSpanish(true);
@@ -526,11 +549,52 @@ export default function App() {
         );
       }
     },
-    [pageCache, pushEntryToActiveTab, settings.autoTranslate, stopSpeaking, translatePage, translationCache],
+    [
+      pageCache,
+      pushEntryToActiveTab,
+      settings.autoTranslate,
+      settings.blockPopups,
+      settings.blockScripts,
+      settings.whitelist,
+      stopSpeaking,
+      translatePage,
+      translationCache,
+    ],
   );
 
+  const toggleCurrentSiteWhitelist = useCallback(() => {
+    if (!currentPage) return;
+    const domain = normalizeWhitelistDomain(currentPage.domain || currentPage.finalUrl);
+    if (!domain) return;
+
+    const existing = findMatchingWhitelistRule(currentPage.finalUrl, settings.whitelist);
+    const nextWhitelist: WhitelistRule[] = existing
+      ? settings.whitelist.filter((item) => item.domain !== existing.domain)
+      : [
+          {
+            domain,
+            disableScriptBlocking: true,
+            disableTranslation: true,
+            addedAt: Date.now(),
+          },
+          ...settings.whitelist.filter((item) => item.domain !== domain),
+        ];
+
+    updateSettings((prev) => ({
+      ...prev,
+      whitelist: nextWhitelist,
+    }));
+    setPageCache((prev) => {
+      const next = { ...prev };
+      delete next[currentPage.url];
+      delete next[currentPage.finalUrl];
+      return next;
+    });
+    void loadUrl(currentPage.finalUrl, false, true, nextWhitelist);
+  }, [currentPage, loadUrl, settings.whitelist, updateSettings]);
+
   const runSearch = useCallback(
-    async (query: string, pushHistory = true) => {
+    async (query: string, pushHistory = true, forceReload = false) => {
       stopSpeaking();
       const trimmed = query.trim();
       if (!trimmed) return;
@@ -545,7 +609,7 @@ export default function App() {
         pushEntryToActiveTab({ kind: 'search', query: trimmed });
       }
 
-      if (searchCache[trimmed]) {
+      if (!forceReload && searchCache[trimmed]) {
         setLoadingPage(false);
         window.scrollTo({ top: 0, behavior: 'auto' });
         return;
@@ -555,18 +619,12 @@ export default function App() {
       window.scrollTo({ top: 0, behavior: 'auto' });
 
       try {
-        const res = await fetch('/api/search', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ query: trimmed }),
+        const data = await fetchApiJson<SearchResponse>('/api/search', {
+          query: trimmed,
         });
-        const data = await res.json();
         if (reqId !== activeRequestId.current) return;
-        if (!res.ok) {
-          throw new Error(data.error || 'No se pudo completar la búsqueda.');
-        }
 
-        setSearchCache((prev) => ({ ...prev, [trimmed]: data as SearchResponse }));
+        setSearchCache((prev) => ({ ...prev, [trimmed]: data }));
         setLoadingPage(false);
       } catch (err) {
         if (reqId !== activeRequestId.current) return;
@@ -998,7 +1056,7 @@ export default function App() {
               type="button"
               onClick={() => {
                 if (currentNav.kind === 'page') void loadUrl(currentNav.url, false, true);
-                else if (currentNav.kind === 'search') void runSearch(currentNav.query, false);
+                else if (currentNav.kind === 'search') void runSearch(currentNav.query, false, true);
               }}
               aria-label="Recargar"
               className="w-9 h-9 flex items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
@@ -1115,13 +1173,37 @@ export default function App() {
               </div>
             ) : errorMsg ? (
               <div className={`rounded-2xl p-6 space-y-4 ${panelSurfaceClass}`}>
-                <h2 className="text-[22px] font-bold">No se pudo abrir esta página</h2>
+                <h2 className="text-[22px] font-bold">
+                  {currentNav.kind === 'search'
+                    ? 'No se pudo completar la búsqueda'
+                    : 'No se pudo abrir esta página'}
+                </h2>
                 <p className={`text-[18px] leading-relaxed ${mutedTextClass}`}>{errorMsg}</p>
                 <div className="flex flex-wrap gap-3 pt-1">
+                  {(currentNav.kind === 'page' || currentNav.kind === 'search') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (currentNav.kind === 'page') {
+                          void loadUrl(currentNav.url, false, true);
+                        } else if (currentNav.kind === 'search') {
+                          void runSearch(currentNav.query, false, true);
+                        }
+                      }}
+                      className="min-h-[48px] px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-base inline-flex items-center gap-2 cursor-pointer"
+                    >
+                      <RotateCw className="w-4 h-4" />
+                      <span>Reintentar</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={goHome}
-                    className="min-h-[48px] px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-base cursor-pointer"
+                    className={`min-h-[48px] px-5 py-2.5 rounded-xl border font-semibold text-base cursor-pointer ${
+                      isDarkLike
+                        ? 'border-slate-700 bg-slate-800 text-white hover:bg-slate-700'
+                        : 'border-slate-300 bg-white text-slate-900 hover:bg-slate-100'
+                    }`}
                   >
                     Volver al inicio
                   </button>
@@ -1131,8 +1213,8 @@ export default function App() {
                       onClick={() => void runSearch(currentNav.url.replace(/^https?:\/\//, ''), true)}
                       className={`min-h-[48px] px-5 py-2.5 rounded-xl border font-semibold text-base cursor-pointer ${
                         isDarkLike
-                          ? 'border-slate-700 bg-slate-800 text-white'
-                          : 'border-slate-300 bg-white text-slate-900'
+                          ? 'border-slate-700 bg-slate-800 text-white hover:bg-slate-700'
+                          : 'border-slate-300 bg-white text-slate-900 hover:bg-slate-100'
                       }`}
                     >
                       Buscar en su lugar
@@ -1162,6 +1244,7 @@ export default function App() {
                 settings={settings}
                 totalAdsBlocked={totalAdsBlocked}
                 historyCount={history.length}
+                activePageDomain={currentPage?.domain || history[0]?.domain}
                 onUpdateSettings={updateSettings}
                 onClearHistory={() => setHistory([])}
                 onClearCache={() => {
@@ -1204,10 +1287,14 @@ export default function App() {
                   <div className={`flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[15px] font-medium ${mutedTextClass}`}>
                     <span className="font-semibold">{currentPage.siteName || currentPage.domain}</span>
                     <span aria-hidden="true">·</span>
-                    <span>
-                      <span className="tabular-nums font-semibold">{currentPage.shield.totalBlocked}</span>{' '}
-                      anuncios bloqueados
-                    </span>
+                    {activeWhitelistRule || currentPage.compatibilityMode ? (
+                      <span>Lista blanca activa</span>
+                    ) : (
+                      <span>
+                        <span className="tabular-nums font-semibold">{currentPage.shield.totalBlocked}</span>{' '}
+                        anuncios bloqueados
+                      </span>
+                    )}
                     <span aria-hidden="true">·</span>
                     <span>
                       <span className="tabular-nums">{currentPage.readingMinutes}</span> min de lectura
@@ -1288,12 +1375,73 @@ export default function App() {
                     </button>
 
                     {translationError && (
-                      <span className="text-sm font-medium text-red-600 dark:text-red-400">
-                        {translationError}
-                      </span>
+                      <div className="w-full pt-1 flex flex-wrap items-center gap-3">
+                        <span className="text-[15px] font-medium text-red-600 dark:text-red-400">
+                          {translationError}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (inlineErrorKind === 'summarize') {
+                              void handleToggleSummary();
+                            } else {
+                              void translatePage(currentPage, ++activeRequestId.current);
+                            }
+                          }}
+                          className={`min-h-[44px] px-3.5 py-2 rounded-xl border text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                            isDarkLike
+                              ? 'border-slate-700 bg-slate-800 text-white hover:bg-slate-700'
+                              : 'border-slate-300 bg-white text-slate-900 hover:bg-slate-100'
+                          }`}
+                        >
+                          <RotateCw className="w-4 h-4" />
+                          <span>
+                            {inlineErrorKind === 'summarize' ? 'Reintentar resumen' : 'Reintentar traducción'}
+                          </span>
+                        </button>
+                      </div>
                     )}
                   </div>
                 </div>
+
+                {(activeWhitelistRule || currentPage.compatibilityMode) && (
+                  <div className={`rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${panelSurfaceClass}`}>
+                    <div className="space-y-1 min-w-0">
+                      <p className="text-[15px] font-bold">
+                        Modo compatible en lista blanca ({activeWhitelistRule?.domain || currentPage.domain})
+                      </p>
+                      <p className={`text-sm leading-snug ${mutedTextClass}`}>
+                        {activeWhitelistRule?.disableScriptBlocking || currentPage.compatibilityMode
+                          ? 'Bloqueo de scripts desactivado para conservar la visualización del sitio.'
+                          : 'Traducción automática desactivada para mantener el idioma original.'}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {/^https?:\/\//i.test(currentPage.finalUrl) && (
+                        <a
+                          href={currentPage.finalUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="min-h-[44px] px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                        >
+                          <ExternalLink className="w-4 h-4" />
+                          <span>Abrir web original</span>
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => pushEntryToActiveTab({ kind: 'settings' })}
+                        className={`min-h-[44px] px-3.5 py-2 rounded-xl border text-sm font-semibold whitespace-nowrap cursor-pointer ${
+                          isDarkLike
+                            ? 'border-slate-700 bg-slate-800 text-slate-100 hover:bg-slate-700'
+                            : 'border-slate-300 bg-white text-slate-900 hover:bg-slate-100'
+                        }`}
+                      >
+                        Ajustar lista
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {showSummary && currentSummary ? (
                   <div
@@ -1397,6 +1545,24 @@ export default function App() {
                       <span>{isSpeaking ? 'Detener' : 'Escuchar'}</span>
                     </button>
                   </div>
+                  <button
+                    type="button"
+                    onClick={toggleCurrentSiteWhitelist}
+                    className={`w-full min-h-[44px] px-3 py-2 rounded-xl border text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer ${
+                      activeWhitelistRule
+                        ? 'bg-blue-600 border-blue-600 text-white hover:bg-blue-700'
+                        : isHighContrast
+                        ? 'border-neutral-600 bg-black text-white hover:bg-neutral-900'
+                        : isDarkLike
+                        ? 'border-slate-700 bg-slate-800 hover:bg-slate-700'
+                        : 'border-slate-200 bg-white hover:bg-slate-100'
+                    }`}
+                  >
+                    <Globe className="w-4 h-4 shrink-0" />
+                    <span className="truncate">
+                      {activeWhitelistRule ? 'En lista blanca · Desactivar' : 'Añadir a lista blanca'}
+                    </span>
+                  </button>
                 </div>
               )}
 
@@ -1507,6 +1673,9 @@ export default function App() {
         open={chromeMenuOpen}
         theme={settings.theme}
         isDarkLike={isDarkLike}
+        currentDomain={currentPage?.domain}
+        isWhitelisted={Boolean(activeWhitelistRule)}
+        onToggleCurrentSiteWhitelist={currentPage ? toggleCurrentSiteWhitelist : undefined}
         onClose={() => setChromeMenuOpen(false)}
         onNewTab={() => openNewTab({ kind: 'home' })}
         onOpenBookmarks={() => pushEntryToActiveTab({ kind: 'bookmarks' })}

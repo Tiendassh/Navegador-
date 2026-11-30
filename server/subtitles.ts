@@ -156,11 +156,20 @@ export async function loadAndTranslateSubtitles(
   }
 
   const rawText = await safeFetchText(chosen.src);
+  const trimmed = rawText.trimStart();
+  if (trimmed.toLowerCase().startsWith('<!doctype') || /^<html[\s>]/i.test(trimmed)) {
+    throw new Error('El sitio de video devolvió una página web en lugar de subtítulos descargables.');
+  }
+
   let cues: SubtitleCue[] = [];
 
-  if (chosen.kind === 'youtube-json3' || rawText.trim().startsWith('{')) {
-    cues = parseYoutubeJson3(rawText);
-  } else if (chosen.kind === 'youtube-xml' || rawText.trim().startsWith('<')) {
+  if (chosen.kind === 'youtube-json3' || trimmed.startsWith('{')) {
+    try {
+      cues = parseYoutubeJson3(rawText);
+    } catch {
+      cues = [];
+    }
+  } else if (chosen.kind === 'youtube-xml' || trimmed.startsWith('<')) {
     cues = parseYoutubeXml(rawText);
   } else {
     cues = parseVttOrSrt(rawText);
@@ -215,7 +224,25 @@ export async function loadAndTranslateSubtitles(
       },
     });
 
-    const parsed = JSON.parse((response.text ?? '[]').trim()) as Array<{ id: number; text: string }>;
+    const cleaned = (response.text ?? '')
+      .trim()
+      .replace(/^```json\s*/i, '')
+      .replace(/^```\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+    let parsed: Array<{ id: number; text: string }> = [];
+    if (cleaned && !cleaned.startsWith('<')) {
+      try {
+        const maybe = JSON.parse(cleaned);
+        if (Array.isArray(maybe)) {
+          parsed = maybe as Array<{ id: number; text: string }>;
+        }
+      } catch {
+        throw new Error('No se pudieron traducir los subtítulos al español. Intenta de nuevo.');
+      }
+    } else {
+      throw new Error('No se pudieron traducir los subtítulos al español. Intenta de nuevo.');
+    }
     for (const item of parsed) {
       if (typeof item.id === 'number' && typeof item.text === 'string') {
         translatedTexts.set(item.id, item.text.trim());

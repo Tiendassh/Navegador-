@@ -63,6 +63,7 @@ export interface BrowseResponse {
   isSpanish: boolean;
   readingMinutes: number;
   shield: ShieldStats;
+  compatibilityMode?: boolean;
   blocks: ReaderBlock[];
 }
 
@@ -103,4 +104,11 @@ export interface HistoryItem {
   domain: string;
   visitedAt: number;
   blockedCount: number;
+}
+
+export interface WhitelistRule {
+  domain: string;
+  disableScriptBlocking: boolean;
+  disableTranslation: boolean;
+  addedAt: number;
 }

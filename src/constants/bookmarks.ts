@@ -1,4 +1,4 @@
-import type { BookmarkItem } from '../../shared/types.ts';
+import type { BookmarkItem, WhitelistRule } from '../../shared/types.ts';
 
 export const DEFAULT_BOOKMARKS: BookmarkItem[] = [
   {
@@ -64,6 +64,7 @@ export interface ReaderSettings {
   blockScripts: boolean;
   blockPopups: boolean;
   showShortcuts: boolean;
+  whitelist: WhitelistRule[];
 }
 
 export const DEFAULT_READER_SETTINGS: ReaderSettings = {
@@ -78,7 +79,47 @@ export const DEFAULT_READER_SETTINGS: ReaderSettings = {
   blockScripts: true,
   blockPopups: true,
   showShortcuts: true,
+  whitelist: [],
 };
+
+export function normalizeWhitelistDomain(rawInput: string): string | null {
+  const trimmed = rawInput.trim().toLowerCase();
+  if (!trimmed || /\s/.test(trimmed)) return null;
+
+  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    const host = parsed.hostname.replace(/^www\./, '').replace(/\.+$/, '');
+    if (!host || !host.includes('.') || host.length > 253) return null;
+    if (!/^[a-z0-9.-]+$/.test(host) || host.startsWith('.') || host.includes('..')) {
+      return null;
+    }
+    return host;
+  } catch {
+    return null;
+  }
+}
+
+export function findMatchingWhitelistRule(
+  urlOrDomain: string,
+  whitelist: WhitelistRule[] | undefined,
+): WhitelistRule | undefined {
+  if (!whitelist || whitelist.length === 0 || !urlOrDomain.trim()) return undefined;
+  const host = normalizeWhitelistDomain(urlOrDomain);
+  if (!host) return undefined;
+
+  let bestMatch: WhitelistRule | undefined;
+  for (const rule of whitelist) {
+    const ruleDomain = rule.domain.toLowerCase().replace(/^www\./, '');
+    if (!ruleDomain) continue;
+    if (host === ruleDomain || host.endsWith(`.${ruleDomain}`)) {
+      if (!bestMatch || ruleDomain.length > bestMatch.domain.length) {
+        bestMatch = rule;
+      }
+    }
+  }
+  return bestMatch;
+}
 
 export function resolveEffectiveTheme(
   preference: ThemePreference,

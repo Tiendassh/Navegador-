@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Captions, Loader2, Play } from 'lucide-react';
+import { Captions, Loader2, Play, RotateCw } from 'lucide-react';
 import type { ReaderBlock, SubtitleCue, SubtitlesResponse } from '../../shared/types.ts';
 import {
   FONT_SIZE_CONFIG,
@@ -7,6 +7,7 @@ import {
   type FontSizePreset,
   type ReadingTheme,
 } from '../constants/bookmarks.ts';
+import { fetchApiJson } from '../utils/api.ts';
 
 type VideoBlockData = Extract<ReaderBlock, { type: 'video' }>;
 
@@ -39,6 +40,7 @@ export function VideoPlayerBlock({
   const [showTranscript, setShowTranscript] = useState<boolean>(true);
   const [embedStartSec, setEmbedStartSec] = useState<number | null>(null);
   const [manualLoadRequested, setManualLoadRequested] = useState<boolean>(false);
+  const [retryCount, setRetryCount] = useState<number>(0);
 
   const videoRef = useRef<HTMLVideoElement>(null);
 
@@ -60,18 +62,7 @@ export function VideoPlayerBlock({
     setLoadingSubs(true);
     setSubsError(null);
 
-    fetch('/api/subtitles', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ tracks: block.subtitleTracks }),
-    })
-      .then(async (res) => {
-        const data = await res.json();
-        if (!res.ok) {
-          throw new Error(data.error || 'No se pudieron cargar los subtítulos en español.');
-        }
-        return data as SubtitlesResponse;
-      })
+    fetchApiJson<SubtitlesResponse>('/api/subtitles', { tracks: block.subtitleTracks })
       .then((data) => {
         if (!cancelled) {
           setSubtitles(data);
@@ -91,7 +82,7 @@ export function VideoPlayerBlock({
     return () => {
       cancelled = true;
     };
-  }, [block.subtitleTracks]);
+  }, [autoSubtitles, block.subtitleTracks, manualLoadRequested, retryCount]);
 
   const vttBlobUrl = useMemo(() => {
     if (!subtitles?.vttContent) return undefined;
@@ -245,7 +236,21 @@ export function VideoPlayerBlock({
             <span>Descargando y traduciendo subtítulos al español...</span>
           </div>
         ) : subsError ? (
-          <p className={`text-[15px] ${mutedClass}`}>{subsError}</p>
+          <div className="space-y-2.5">
+            <p className={`text-[15px] ${mutedClass}`}>{subsError}</p>
+            <button
+              type="button"
+              onClick={() => setRetryCount((c) => c + 1)}
+              className={`min-h-[44px] px-4 py-2 rounded-xl border text-sm font-semibold inline-flex items-center gap-2 cursor-pointer ${
+                isDarkLike
+                  ? 'border-slate-700 bg-slate-800 text-slate-100 hover:bg-slate-700'
+                  : 'border-slate-300 bg-white text-slate-900 hover:bg-slate-100'
+              }`}
+            >
+              <RotateCw className="w-4 h-4" />
+              <span>Reintentar subtítulos</span>
+            </button>
+          </div>
         ) : subtitles && subtitles.cues.length > 0 ? (
           showTranscript && (
             <div className="max-h-72 overflow-y-auto space-y-2 pr-1">

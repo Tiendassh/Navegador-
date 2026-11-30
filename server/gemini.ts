@@ -22,6 +22,22 @@ function getAiClient(): GoogleGenAI {
   });
 }
 
+function safeJsonParse<T>(rawText: string | undefined, fallback: T): T {
+  if (!rawText) return fallback;
+  const cleaned = rawText
+    .trim()
+    .replace(/^```json\s*/i, '')
+    .replace(/^```\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  if (!cleaned || cleaned.startsWith('<')) return fallback;
+  try {
+    return JSON.parse(cleaned) as T;
+  } catch {
+    return fallback;
+  }
+}
+
 interface TranslatableEntry {
   key: string;
   text: string;
@@ -92,8 +108,10 @@ export async function translatePageToSpanish(
       },
     });
 
-    const jsonStr = (response.text ?? '[]').trim();
-    const parsed = JSON.parse(jsonStr) as TranslatableEntry[];
+    const parsed = safeJsonParse<TranslatableEntry[] | null>(response.text, null);
+    if (!Array.isArray(parsed)) {
+      throw new Error('El servicio de traducción devolvió una respuesta inválida. Intenta de nuevo.');
+    }
     for (const item of parsed) {
       if (item && typeof item.key === 'string' && typeof item.text === 'string') {
         translatedMap.set(item.key, item.text);
@@ -189,7 +207,10 @@ export async function summarizeArticleInSpanish(
     },
   });
 
-  const parsed = JSON.parse((response.text ?? '{}').trim()) as Partial<SummarizeResponse>;
+  const parsed = safeJsonParse<Partial<SummarizeResponse> | null>(response.text, null);
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error('El servicio de resumen devolvió una respuesta inválida. Intenta de nuevo.');
+  }
   return {
     title: parsed.title?.trim() || title,
     summaryParagraphs: Array.isArray(parsed.summaryParagraphs) ? parsed.summaryParagraphs : [],

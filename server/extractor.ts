@@ -395,10 +395,16 @@ function extractYoutubeCaptionTracks(rawHtml: string): SubtitleTrackInfo[] {
   }
 }
 
+export interface ExtractionOptions {
+  disableScriptBlocking?: boolean;
+  disablePopupBlocking?: boolean;
+}
+
 export function extractAdFreePage(
   rawHtml: string,
   requestedUrl: string,
   finalUrl: string,
+  options: ExtractionOptions = {},
 ): BrowseResponse {
   const $ = cheerio.load(rawHtml);
 
@@ -519,10 +525,13 @@ export function extractAdFreePage(
   let trackersRemoved = 0;
   let popupsRemoved = 0;
 
-  // 1. Strip scripts and noscript blocks
-  $('script, noscript, style').each((_, el) => {
+  const disableScriptBlocking = Boolean(options.disableScriptBlocking);
+  const disablePopupBlocking = Boolean(options.disablePopupBlocking) || disableScriptBlocking;
+
+  // 1. Strip non-display <script>/<style> tags from DOM parsing; preserve <noscript> in compatibility mode
+  $('script, style').each((_, el) => {
     const tag = (el as any).tagName?.toLowerCase();
-    if (tag === 'script') {
+    if (!disableScriptBlocking && tag === 'script') {
       const src = $(el).attr('src');
       if (matchesTrackerDomain(src)) {
         trackersRemoved++;
@@ -533,7 +542,11 @@ export function extractAdFreePage(
     $(el).remove();
   });
 
-  // 2. Allowlist legitimate video embeds; strip all ad/unknown iframes
+  if (!disableScriptBlocking) {
+    $('noscript').remove();
+  }
+
+  // 2. Allowlist legitimate video embeds; strip ad/unknown iframes unless script blocking is disabled
   $('iframe, ins.adsbygoogle, ins[data-ad-client], ins[data-ad-slot]').each((_, el) => {
     const tag = (el as any).tagName?.toLowerCase();
     const src = $(el).attr('src') || $(el).attr('data-src');
@@ -554,96 +567,133 @@ export function extractAdFreePage(
         return;
       }
     }
-    adsRemoved++;
-    $(el).remove();
-  });
-
-  // 3. Strip 1x1 tracking pixels and tracker images
-  $('img').each((_, el) => {
-    const $el = $(el);
-    const src = $el.attr('src') || $el.attr('data-src') || '';
-    const w = Number($el.attr('width') || 0);
-    const h = Number($el.attr('height') || 0);
-    if (matchesTrackerDomain(src) || (w > 0 && w <= 3) || (h > 0 && h <= 3)) {
-      trackersRemoved++;
-      $el.remove();
+    if (!disableScriptBlocking || tag !== 'iframe') {
+      adsRemoved++;
+      $(el).remove();
     }
   });
 
-  // 4. Strip ad containers, sponsored blocks, cookie/consent popups by token check
-  $('*').each((_, el) => {
-    const tag = (el as any).tagName?.toLowerCase();
-    if (!tag || tag === 'html' || tag === 'head' || tag === 'body' || tag === 'main' || tag === 'article') {
-      return;
-    }
-    const $el = $(el);
-    const cls = $el.attr('class');
-    const id = $el.attr('id');
-    const aria = $el.attr('aria-label');
-
-    if ($el.attr('data-ad') !== undefined || $el.attr('data-ad-slot') !== undefined) {
-      adsRemoved++;
-      $el.remove();
-      return;
-    }
-
-    if (hasAnyToken(cls, AD_TOKENS) || hasAnyToken(id, AD_TOKENS) || hasAnyToken(aria, AD_TOKENS)) {
-      adsRemoved++;
-      $el.remove();
-      return;
-    }
-
-    if (
-      hasAnyToken(cls, POPUP_TOKENS) ||
-      hasAnyToken(id, POPUP_TOKENS) ||
-      $el.attr('aria-modal') === 'true'
-    ) {
-      popupsRemoved++;
-      $el.remove();
-      return;
-    }
-
-    if (
-      tag === 'aside' ||
-      $el.attr('role') === 'complementary' ||
-      hasAnyToken(cls, new Set(['comments', 'comment-section', 'share', 'social-share', 'related-posts', 'sidebar', 'widget'])) ||
-      hasAnyToken(id, new Set(['comments', 'respond', 'sidebar', 'secondary']))
-    ) {
-      if ($el.find('article').length === 0) {
+  if (!disableScriptBlocking) {
+    // 3. Strip 1x1 tracking pixels and tracker images
+    $('img').each((_, el) => {
+      const $el = $(el);
+      const src = $el.attr('src') || $el.attr('data-src') || '';
+      const w = Number($el.attr('width') || 0);
+      const h = Number($el.attr('height') || 0);
+      if (matchesTrackerDomain(src) || (w > 0 && w <= 3) || (h > 0 && h <= 3)) {
+        trackersRemoved++;
         $el.remove();
       }
-    }
-  });
+    });
 
-  // 5. Run Readability on cleaned HTML
+    // 4. Strip ad containers, sponsored blocks, cookie/consent popups by token check
+    $('*').each((_, el) => {
+      const tag = (el as any).tagName?.toLowerCase();
+      if (!tag || tag === 'html' || tag === 'head' || tag === 'body' || tag === 'main' || tag === 'article') {
+        return;
+      }
+      const $el = $(el);
+      const cls = $el.attr('class');
+      const id = $el.attr('id');
+      const aria = $el.attr('aria-label');
+
+      if ($el.attr('data-ad') !== undefined || $el.attr('data-ad-slot') !== undefined) {
+        adsRemoved++;
+        $el.remove();
+        return;
+      }
+
+      if (hasAnyToken(cls, AD_TOKENS) || hasAnyToken(id, AD_TOKENS) || hasAnyToken(aria, AD_TOKENS)) {
+        adsRemoved++;
+        $el.remove();
+        return;
+      }
+
+      if (
+        !disablePopupBlocking &&
+        (hasAnyToken(cls, POPUP_TOKENS) ||
+          hasAnyToken(id, POPUP_TOKENS) ||
+          $el.attr('aria-modal') === 'true')
+      ) {
+        popupsRemoved++;
+        $el.remove();
+        return;
+      }
+
+      if (
+        tag === 'aside' ||
+        $el.attr('role') === 'complementary' ||
+        hasAnyToken(cls, new Set(['comments', 'comment-section', 'share', 'social-share', 'related-posts', 'sidebar', 'widget'])) ||
+        hasAnyToken(id, new Set(['comments', 'respond', 'sidebar', 'secondary']))
+      ) {
+        if ($el.find('article').length === 0) {
+          $el.remove();
+        }
+      }
+    });
+  } else if (!disablePopupBlocking) {
+    // Only remove intrusive modal/cookie popups if user specifically left popup blocking enabled
+    $('*').each((_, el) => {
+      const tag = (el as any).tagName?.toLowerCase();
+      if (!tag || tag === 'html' || tag === 'head' || tag === 'body' || tag === 'main' || tag === 'article') {
+        return;
+      }
+      const $el = $(el);
+      const cls = $el.attr('class');
+      const id = $el.attr('id');
+      if (
+        hasAnyToken(cls, POPUP_TOKENS) ||
+        hasAnyToken(id, POPUP_TOKENS) ||
+        $el.attr('aria-modal') === 'true'
+      ) {
+        popupsRemoved++;
+        $el.remove();
+      }
+    });
+  }
+
+  // 5. Run Readability on cleaned HTML unless compatibility mode preserves full layout/tools
   const cleanedHtml = $.html();
   let articleTitle = rawTitle;
   let byline: string | undefined;
   let siteName = ogSiteName;
   let blocks: ReaderBlock[] = [];
 
-  try {
-    const { document } = parseHTML(cleanedHtml);
-    const reader = new Readability(document as unknown as Document, {
-      charThreshold: 120,
-    });
-    const parsed = reader.parse();
-    if (parsed && parsed.content && parsed.textContent && parsed.textContent.trim().length > 180) {
-      articleTitle = parsed.title?.trim() || articleTitle;
-      byline = parsed.byline?.trim() || undefined;
-      siteName = parsed.siteName?.trim() || siteName;
-      blocks = htmlFragmentToBlocks(parsed.content, finalUrl);
+  if (!disableScriptBlocking) {
+    try {
+      const { document } = parseHTML(cleanedHtml);
+      const reader = new Readability(document as unknown as Document, {
+        charThreshold: 120,
+      });
+      const parsed = reader.parse();
+      if (parsed && parsed.content && parsed.textContent && parsed.textContent.trim().length > 180) {
+        articleTitle = parsed.title?.trim() || articleTitle;
+        byline = parsed.byline?.trim() || undefined;
+        siteName = parsed.siteName?.trim() || siteName;
+        blocks = htmlFragmentToBlocks(parsed.content, finalUrl);
+      }
+    } catch {
+      // Fall back to direct clean extraction below
     }
-  } catch {
-    // Fall back to direct clean extraction below
   }
 
-  // Fallback if Readability returned too few blocks (e.g. homepages, directories, video hubs)
-  if (blocks.length < 3) {
+  // Fallback or compatibility mode: extract full main/body structure and interactive portal links
+  if (disableScriptBlocking || blocks.length < 3) {
     const mainHtml = $('main').html() || $('article').html() || $('body').html() || '';
-    const fallbackBlocks = htmlFragmentToBlocks(mainHtml, finalUrl, 75);
+    const fallbackBlocks = htmlFragmentToBlocks(mainHtml, finalUrl, disableScriptBlocking ? 90 : 75);
     const portalLinks = extractPortalLinkBlocks($, finalUrl, 45);
-    blocks = fallbackBlocks.length >= portalLinks.length ? fallbackBlocks : [...fallbackBlocks.slice(0, 8), ...portalLinks];
+    if (disableScriptBlocking) {
+      const combined = [...fallbackBlocks];
+      if (portalLinks.length > 0 && fallbackBlocks.length < 15) {
+        combined.push(...portalLinks.slice(0, 30));
+      }
+      blocks = combined.length > 0 ? combined : portalLinks;
+    } else {
+      blocks =
+        fallbackBlocks.length >= portalLinks.length
+          ? fallbackBlocks
+          : [...fallbackBlocks.slice(0, 8), ...portalLinks];
+    }
   }
 
   if (blocks.length === 0 && ogDescription && ogDescription.length > 20) {
@@ -696,6 +746,7 @@ export function extractAdFreePage(
     isSpanish,
     readingMinutes,
     shield,
+    compatibilityMode: disableScriptBlocking,
     blocks,
   };
 }

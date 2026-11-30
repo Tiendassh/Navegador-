@@ -4,6 +4,7 @@ import {
   Moon,
   Plus,
   Settings,
+  ShieldCheck,
   Sun,
   Type as TypeIcon,
   X,
@@ -14,6 +15,9 @@ interface ChromeMenuProps {
   open: boolean;
   theme: ReadingTheme;
   isDarkLike: boolean;
+  currentDomain?: string;
+  isWhitelisted?: boolean;
+  onToggleCurrentSiteWhitelist?: () => void;
   onClose: () => void;
   onNewTab: () => void;
   onOpenBookmarks: () => void;
@@ -27,6 +31,9 @@ export function ChromeMenu({
   open,
   theme,
   isDarkLike,
+  currentDomain,
+  isWhitelisted,
+  onToggleCurrentSiteWhitelist,
   onClose,
   onNewTab,
   onOpenBookmarks,
@@ -93,6 +100,20 @@ export function ChromeMenu({
         onClose();
       },
     },
+    ...(currentDomain && onToggleCurrentSiteWhitelist
+      ? [
+          {
+            label: isWhitelisted
+              ? `Quitar ${currentDomain} de lista blanca`
+              : `Confiar en ${currentDomain} (Lista blanca)`,
+            icon: ShieldCheck,
+            onClick: () => {
+              onToggleCurrentSiteWhitelist();
+              onClose();
+            },
+          },
+        ]
+      : []),
     {
       label: 'Configuración',
       icon: Settings,
