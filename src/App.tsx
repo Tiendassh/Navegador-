@@ -35,7 +35,8 @@ import type {
 import {
   DEFAULT_BOOKMARKS,
   DEFAULT_READER_SETTINGS,
-  FONT_SIZE_CONFIG,
+  whitelist: ADULT_WHITELIST,
+FONT_SIZE_CONFIG,
   findMatchingWhitelistRule,
   normalizeWhitelistDomain,
   resolveEffectiveTheme,
