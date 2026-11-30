@@ -1,5 +1,6 @@
 import {
   Bookmark,
+  ExternalLink,
   History,
   Moon,
   Plus,
@@ -16,6 +17,7 @@ interface ChromeMenuProps {
   theme: ReadingTheme;
   isDarkLike: boolean;
   currentDomain?: string;
+  currentUrl?: string;
   isWhitelisted?: boolean;
   onToggleCurrentSiteWhitelist?: () => void;
   onClose: () => void;
@@ -32,6 +34,7 @@ export function ChromeMenu({
   theme,
   isDarkLike,
   currentDomain,
+  currentUrl,
   isWhitelisted,
   onToggleCurrentSiteWhitelist,
   onClose,
@@ -148,6 +151,18 @@ export function ChromeMenu({
           </button>
         </div>
         <div className="py-1">
+          {currentUrl && /^https?:\/\//i.test(currentUrl) && (
+            <a
+              href={currentUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={onClose}
+              className={`w-full min-h-[48px] px-4 py-2.5 flex items-center gap-3 text-left text-[16px] font-medium transition-colors ${rowHoverClass}`}
+            >
+              <ExternalLink className="w-5 h-5 shrink-0 opacity-80" aria-hidden="true" />
+              <span>Abrir en pestaña nueva</span>
+            </a>
+          )}
           {actions.map((item) => {
             const Icon = item.icon;
             return (

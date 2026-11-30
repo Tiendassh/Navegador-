@@ -1208,17 +1208,34 @@ export default function App() {
                     Volver al inicio
                   </button>
                   {currentNav.kind === 'page' && (
-                    <button
-                      type="button"
-                      onClick={() => void runSearch(currentNav.url.replace(/^https?:\/\//, ''), true)}
-                      className={`min-h-[48px] px-5 py-2.5 rounded-xl border font-semibold text-base cursor-pointer ${
-                        isDarkLike
-                          ? 'border-slate-700 bg-slate-800 text-white hover:bg-slate-700'
-                          : 'border-slate-300 bg-white text-slate-900 hover:bg-slate-100'
-                      }`}
-                    >
-                      Buscar en su lugar
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void runSearch(currentNav.url.replace(/^https?:\/\//, ''), true)}
+                        className={`min-h-[48px] px-5 py-2.5 rounded-xl border font-semibold text-base cursor-pointer ${
+                          isDarkLike
+                            ? 'border-slate-700 bg-slate-800 text-white hover:bg-slate-700'
+                            : 'border-slate-300 bg-white text-slate-900 hover:bg-slate-100'
+                        }`}
+                      >
+                        Buscar en su lugar
+                      </button>
+                      {/^https?:\/\//i.test(currentNav.url) && (
+                        <a
+                          href={currentNav.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className={`min-h-[48px] px-5 py-2.5 rounded-xl border font-semibold text-base inline-flex items-center gap-2 ${
+                            isDarkLike
+                              ? 'border-slate-700 bg-slate-800 text-white hover:bg-slate-700'
+                              : 'border-slate-300 bg-white text-slate-900 hover:bg-slate-100'
+                          }`}
+                        >
+                          <ExternalLink className="w-4 h-4" />
+                          <span>Abrir en pestaña nueva</span>
+                        </a>
+                      )}
+                    </>
                   )}
                 </div>
               </div>
@@ -1373,6 +1390,26 @@ export default function App() {
                           : 'Resumen fácil'}
                       </span>
                     </button>
+
+                    {/^https?:\/\//i.test(currentPage.finalUrl) && (
+                      <a
+                        href={currentPage.finalUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className={`min-h-[44px] px-4 py-2 rounded-xl border text-[15px] font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap ${
+                          isHighContrast
+                            ? 'border-neutral-600 bg-neutral-950 text-white hover:bg-neutral-900'
+                            : isDarkLike
+                            ? 'border-slate-700 bg-slate-900 text-slate-100 hover:bg-slate-800'
+                            : isWarm
+                            ? 'border-stone-300 bg-[#EFE8D8] text-stone-900 hover:bg-[#E7DEC9]'
+                            : 'border-slate-200 bg-slate-50 text-slate-900 hover:bg-slate-100'
+                        }`}
+                      >
+                        <ExternalLink className="w-4 h-4" />
+                        <span>Abrir fuera</span>
+                      </a>
+                    )}
 
                     {translationError && (
                       <div className="w-full pt-1 flex flex-wrap items-center gap-3">
@@ -1674,6 +1711,7 @@ export default function App() {
         theme={settings.theme}
         isDarkLike={isDarkLike}
         currentDomain={currentPage?.domain}
+        currentUrl={currentNav.kind === 'page' ? currentPage?.finalUrl || currentNav.url : undefined}
         isWhitelisted={Boolean(activeWhitelistRule)}
         onToggleCurrentSiteWhitelist={currentPage ? toggleCurrentSiteWhitelist : undefined}
         onClose={() => setChromeMenuOpen(false)}
