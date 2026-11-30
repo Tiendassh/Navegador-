@@ -1,0 +1,5 @@
+# Reemplaza tu-dominio.com por tu dominio real (o usa :80 si accedes solo por IP)
+tu-dominio.com {
+  encode gzip
+  reverse_proxy claroweb:3000
+}
